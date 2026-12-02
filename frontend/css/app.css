@@ -364,3 +364,10 @@ del{background:#fdeaea;color:#a12020;text-decoration:line-through}ins{background
 .as-ind.saving{color:#445}
 .as-ind.ok{color:#15803d}
 .as-ind.err{color:#b91c1c;cursor:pointer;text-decoration:underline}
+
+/* Active-project chip shown in the Dashboard / Test Case Repo / Test Runs headers */
+.db-proj{margin-top:4px;font-size:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.proj-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 10px;border-radius:999px;background:#eef2ff;color:#2b3a9b;border:1px solid #c9d3ff;font-weight:600;font-size:12px}
+.proj-pill.all{background:#f1f5f9;color:#475569;border-color:#dbe2ea}
+.proj-tg{color:#4361ee;font-size:12px;text-decoration:none;font-weight:600}
+.proj-tg:hover{text-decoration:underline}

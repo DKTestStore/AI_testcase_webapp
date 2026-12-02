@@ -14,7 +14,7 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, Body
 from fastapi.responses import FileResponse
 
-from . import test_repo
+from . import projscope, test_repo
 from .services import ServiceError
 from .test_repo import _s, locked, load_json, now, write_json
 
@@ -96,10 +96,22 @@ def _clean_cycle(data, base=None):
     return c
 
 
+def _cycle_project(explicit, case_ids) -> str:
+    """Project for a new cycle: an explicit real project, else the single project all its cases share, else '' (Local)."""
+    pid = projscope.normalize(explicit)
+    if pid or not case_ids:
+        return pid
+    want = set(case_ids)
+    owners = {(c.get("project_id") or "") for c in test_repo._load()["cases"] if c["id"] in want}
+    return next(iter(owners)) if len(owners) == 1 else ""
+
+
 def create_cycle(data, case_ids=None, source="") -> Dict[str, Any]:
+    pid = _cycle_project(data.get("project_id"), case_ids or [])
     with locked(RUNS_FILE):
         d = _load()
         c = _clean_cycle(data)
+        c["project_id"] = pid
         d["seq"] += 1
         c.update({"id": f"CY-{d['seq']:04d}", "status": "Active", "created": now(), "source": source, "items": []})
         _add_items(c, case_ids or [], c.get("assignee", ""))
@@ -144,12 +156,14 @@ def items_for(case_id: str) -> List[Dict[str, Any]]:
 
 # ------------------------------------------------------------------ cycles
 @router.get("/api/runs")
-def runs_list(archived: int = 0):
+def runs_list(archived: int = 0, project_id: str = ""):
     d = _load()
-    cs = [_pub(c) for c in d["cycles"] if archived or c.get("status") != "Archived"]
+    ids = projscope.match_ids(project_id)
+    cs = [_pub(c) for c in d["cycles"] if (archived or c.get("status") != "Archived") and projscope.in_scope(c, ids)]
     for c in cs:
         c.pop("items", None)
-    return {"ok": True, "cycles": sorted(cs, key=lambda c: c.get("created", ""), reverse=True)}
+    return {"ok": True, "cycles": sorted(cs, key=lambda c: c.get("created", ""), reverse=True),
+            "project_id": project_id if ids is not None else "", "scoped": ids is not None, "all_total": len([c for c in d["cycles"] if archived or c.get("status") != "Archived"])}
 
 
 @router.post("/api/runs")
@@ -177,7 +191,8 @@ def runs_update(cid: str, data: Dict[str, Any] = Body(...)):
 def runs_clone(cid: str):
     c = _cyc(_load(), cid)
     nc = create_cycle({**{k: c.get(k, "") for k in ("description", "release", "sprint", "build", "env", "start", "end", "assignee", "owner")},
-                       "name": c["name"] + " (copy)"}, [i["case_id"] for i in sorted(c["items"], key=lambda i: i["order"])])
+                       "name": c["name"] + " (copy)", "project_id": c.get("project_id", "")},
+                      [i["case_id"] for i in sorted(c["items"], key=lambda i: i["order"])])
     return {"ok": True, "cycle": nc}
 
 
@@ -317,7 +332,7 @@ def runs_quick(data: Dict[str, Any] = Body(...)):
     # new cases -> Draft; changed matches -> new version (status kept); identical matches -> reused as-is
     saved = test_repo.save_many(cases, story=story, story_title=_s(data.get("story_title"), 80), status="Draft",
                                 source="Record" if data.get("source") == "record" else "AI", note="Saved by Execute now",
-                                update_status=False)
+                                update_status=False, project_id=_s(data.get("project_id"), 32))
     ids = saved["ids"]
     if data.get("cycle_id"):
         runs_add_items(data["cycle_id"], {"case_ids": ids, "assignee": data.get("assignee", "")})
@@ -325,7 +340,8 @@ def runs_quick(data: Dict[str, Any] = Body(...)):
     else:
         name = _s(data.get("name"), 200) or f"Quick run – {story or 'Local'} – {datetime.now().strftime('%d-%b-%Y')}"
         cyc = create_cycle({"name": name, "build": data.get("build"), "env": data.get("env"), "assignee": data.get("assignee"),
-                            "description": f"Created from Review ({_s(data.get('rid'), 60)})"}, ids, source="review")
+                            "description": f"Created from Review ({_s(data.get('rid'), 60)})",
+                            "project_id": data.get("project_id")}, ids, source="review")
     return {"ok": True, "cycle": _pub(cyc), "saved": saved}
 
 

@@ -127,6 +127,7 @@ def load_repo(*, session: Optional[Session] = None) -> Dict[str, Any]:
                 "status": c.status or "Draft",
                 "source": c.source or "Manual",
                 "folder_id": c.folder_id or "",
+                "project_id": c.project_id or "",
                 "version": int(c.version or 1),
                 "created": c.created or "",
                 "updated": c.updated or "",
@@ -178,6 +179,7 @@ def save_repo(d: Dict[str, Any], *, session: Optional[Session] = None, commit: b
                 status=_s(c.get("status") or "Draft"),
                 source=_s(c.get("source") or "Manual"),
                 folder_id=_s(c.get("folder_id")),
+                project_id=_s(c.get("project_id")),
                 version=int(c.get("version") or 1),
                 created=_s(c.get("created")),
                 updated=_s(c.get("updated")),
@@ -228,6 +230,7 @@ def load_runs(*, session: Optional[Session] = None) -> Dict[str, Any]:
                 "status": c.status or "Active",
                 "created": c.created or "",
                 "source": c.source or "",
+                "project_id": c.project_id or "",
                 "items": items,
             })
             cycles.append(row)
@@ -280,6 +283,7 @@ def save_runs(d: Dict[str, Any], *, session: Optional[Session] = None, commit: b
                 status=_s(c.get("status") or "Active"),
                 created=_s(c.get("created")),
                 source=_s(c.get("source")),
+                project_id=_s(c.get("project_id")),
             ))
             for it in (c.get("items") or []):
                 key = _s(it.get("key"))

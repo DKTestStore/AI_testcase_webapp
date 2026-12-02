@@ -10,10 +10,11 @@
     { id: "testers", title: "Cases executed per tester", sub: "Executions recorded per tester." },
     { id: "ai", title: "AI-generated cases and token usage", sub: "Case sources and Gemini token usage per story / run." },
   ];
-  const COL = { Draft: "#64748b", Ready: "#16a34a", Obsolete: "#d97706", Archived: "#1e293b", Pass: "#16a34a", Fail: "#dc2626", Blocked: "#b45309", "Not run": "#94a3b8",
+  const COL = { Draft: "#64748b", Ready: "#16a34a", Obsolete: "#d97706", Archived: "#1e293b", Pass: "#16a34a", Fail: "#dc2626", Blocked: "#b45309", Retest: "#a855f7", Skipped: "#64748b", "Not run": "#94a3b8",
     Executed: "#4f46e5", AI: "#4f46e5", Manual: "#0ea5e9", Record: "#d97706", Input: "#4f46e5", Output: "#0ea5e9", "With defect": "#16a34a", "No defect": "#dc2626" };
   const PAL = ["#4f46e5", "#0ea5e9", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2", "#65a30d", "#db2777", "#475569"];
   const LS = "atg_dashboard_v1";
+  const RES_K = ["Pass", "Fail", "Blocked", "Retest", "Skipped", "Not run"];   // same buckets as the Test Runs page
   const D = { data: null, sub: "story" };
   const cfgDefault = () => ({ order: SECS.map((s) => s.id), hidden: {}, chart: {}, defChart: {}, cycle: "", range: "" });
   function cfg() {
@@ -106,19 +107,19 @@
     },
     progress: {
       table(lim) { const all = D.data.progress, rs = lim ? all.slice(0, lim) : all;
-        return tbl(["Cycle", "Cases", "Executed", "Passed", "Failed", "Blocked", "Not run", "Progress"],
-          rs.map((r) => ({ c: [`<b>${esc(r.name)}</b><div class="muted">${esc(day(r.start))}${r.end ? " → " + esc(day(r.end)) : ""}</div>`, n(r.total), n(r.executed), n(r.passed), n(r.failed), n(r.blocked), n(r.not_run), prog(r.executed, r.total)] })),
-          [`Total (${all.length} cycles)`, n(sum(all, "total")), n(sum(all, "executed")), n(sum(all, "passed")), n(sum(all, "failed")), n(sum(all, "blocked")), n(sum(all, "not_run")), prog(sum(all, "executed"), sum(all, "total"))], [1, 2, 3, 4, 5, 6]); },
+        return tbl(["Cycle", "Cases", "Executed", "Passed", "Failed", "Blocked", "Retest", "Skipped", "Not run", "Progress"],
+          rs.map((r) => ({ c: [`<b>${esc(r.name)}</b><div class="muted">${esc(day(r.start))}${r.end ? " → " + esc(day(r.end)) : ""}</div>`, n(r.total), n(r.executed), n(r.passed), n(r.failed), n(r.blocked), n(r.retest), n(r.skipped), n(r.not_run), prog(r.executed, r.total)] })),
+          [`Total (${all.length} cycles)`, n(sum(all, "total")), n(sum(all, "executed")), n(sum(all, "passed")), n(sum(all, "failed")), n(sum(all, "blocked")), n(sum(all, "retest")), n(sum(all, "skipped")), n(sum(all, "not_run")), prog(sum(all, "executed"), sum(all, "total"))], [1, 2, 3, 4, 5, 6, 7, 8]); },
       donut() { const a = D.data.progress; return donut([{ label: "Executed", value: sum(a, "executed"), color: COL.Executed }, { label: "Not run", value: sum(a, "not_run"), color: COL["Not run"] }], "cases"); },
       bar(lim) { const a = lim ? D.data.progress.slice(0, 8) : D.data.progress; return bars(a.map((r) => r.name), [ser("Executed", a.map((r) => r.executed)), ser("Not run", a.map((r) => r.not_run))]); },
     },
     results: {
-      table(lim) { const all = D.data.results, rs = lim ? all.slice(0, lim) : all, K = ["Pass", "Fail", "Blocked", "Not run"];
-        return legend(K.map((k) => ({ label: k, color: COL[k] }))) + tbl(["Cycle", "Passed", "Failed", "Blocked", "Not run", "Total", "Split"],
+      table(lim) { const all = D.data.results, rs = lim ? all.slice(0, lim) : all, K = RES_K;
+        return legend(K.map((k) => ({ label: k, color: COL[k] }))) + tbl(["Cycle", "Passed", "Failed", "Blocked", "Retest", "Skipped", "Not run", "Total", "Split"],
           rs.map((r) => ({ c: [`<b>${esc(r.name)}</b>`, ...K.map((k) => n(r[k])), n(r.total), stackBar(K.map((k) => ({ k, v: r[k] })))] })),
-          ["Total", ...K.map((k) => n(sum(all, k))), n(sum(all, "total")), stackBar(K.map((k) => ({ k, v: sum(all, k) })))], [1, 2, 3, 4, 5]); },
-      donut() { const a = D.data.results; return donut(["Pass", "Fail", "Blocked", "Not run"].map((k) => ({ label: k, value: sum(a, k), color: COL[k] })), "cases"); },
-      bar(lim) { const a = lim ? D.data.results.slice(0, 8) : D.data.results; return bars(a.map((r) => r.name), ["Pass", "Fail", "Blocked", "Not run"].map((k) => ser(k, a.map((r) => r[k])))); },
+          ["Total", ...K.map((k) => n(sum(all, k))), n(sum(all, "total")), stackBar(K.map((k) => ({ k, v: sum(all, k) })))], [1, 2, 3, 4, 5, 6, 7]); },
+      donut() { const a = D.data.results; return donut(RES_K.map((k) => ({ label: k, value: sum(a, k), color: COL[k] })), "cases"); },
+      bar(lim) { const a = lim ? D.data.results.slice(0, 8) : D.data.results; return bars(a.map((r) => r.name), RES_K.map((k) => ser(k, a.map((r) => r[k])))); },
     },
     failed: {
       table(lim) { const all = D.data.failed, rs = lim ? all.slice(0, lim) : all, wd = all.filter((f) => f.defects.length).length;
@@ -180,17 +181,32 @@
       <div class="db-tile ok"><div class="l">Pass rate (active cycles)</div><div class="v">${t.pass_rate === null ? "—" : t.pass_rate + "%"}</div><div class="c">${n(t.passed)} passed of ${n(t.executed)} executed</div></div>
       <div class="db-tile bad"><div class="l">Failed cases without a defect</div><div class="v">${n(t.failed_no_defect)}</div><div class="c">of ${n(t.failed)} failed</div></div></div>`;
   }
+  const RANGE_L = { 7: "Last 7 days", 14: "Last 14 days", 30: "Last 30 days", 90: "Last 90 days" };
+  // Saved Default cycle / Dates survive reloads; show them (with a one-click clear) so they are never mistaken for missing data.
+  function filterBanner(c, d) {
+    const on = [];
+    if (c.cycle) { const o = (d.options.cycles || []).find((x) => x.id === c.cycle); on.push(o ? `Cycle “${esc(o.name)}”` : `Cycle ${esc(c.cycle)} <b>(not in this view)</b>`); }
+    if (c.range) on.push(esc(RANGE_L[c.range] || `Last ${c.range} days`));
+    if (!on.length) return "";
+    return `<div class="db-filt" role="status"><span>⚑ Saved filter: ${on.join(" · ")} — cycle, pass-rate and failure sections only reflect this.</span><button class="btn g sm" id="dbClr">Clear filters</button></div>`;
+  }
+  function scopeNote(d) {
+    const s = d.scope || {};
+    return s.scoped ? `${n(s.cases)} of ${n(s.all_cases)} cases · ${n(s.cycles)} of ${n(s.all_cycles)} cycles in this project. AI token usage is workspace-wide.` : "";
+  }
   async function overview(v) {
     const c = cfg();
     v.innerHTML = `<div class="dbv"><h1>Dashboard</h1><div class="sub">Loading…</div></div>`;
     try { await load({ cycle: c.cycle, ...rangeDates(c.range) }); } catch (e) { v.innerHTML = `<div class="dbv"><h1>Dashboard</h1><div class="card">Could not load dashboard: ${esc(e.message)}</div></div>`; return; }
     const d = D.data, ids = c.order.filter((id) => SEC[id] && !c.hidden[id]);
-    v.innerHTML = `<div class="dbv"><div class="db-hd"><div><h1>Dashboard</h1><div class="sub">Live from the Test Case Repo, Test Runs and Token Usage.</div></div>
+    v.innerHTML = `<div class="dbv"><div class="db-hd"><div><h1>Dashboard</h1><div class="sub">Live from the Test Case Repo, Test Runs and Token Usage.</div><div class="db-proj">${projectPillHtml(esc(scopeNote(d)))}</div></div>
       <div class="db-tb"><label>Default cycle <select id="dbCyc"><option value="">All active cycles</option>${d.options.cycles.map((x) => `<option value="${esc(x.id)}" ${x.id === c.cycle ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
       <label>Dates <select id="dbRange">${[["", "All time"], ["7", "Last 7 days"], ["14", "Last 14 days"], ["30", "Last 30 days"], ["90", "Last 90 days"]].map(([k, l]) => `<option value="${k}" ${String(c.range) === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       <button class="btn g sm" id="dbCust">✎ Customize</button></div></div>
-      ${tiles(d.tiles)}${typeof tokenSummaryHtml === "function" ? tokenSummaryHtml(d.token_summary) : ""}${ids.map((id) => section(id, false)).join("") || `<div class="card muted">All sections are hidden — use Customize to show them.</div>`}</div>`;
+      ${filterBanner(c, d)}${tiles(d.tiles)}${typeof tokenSummaryHtml === "function" ? tokenSummaryHtml(d.token_summary) : ""}${ids.map((id) => section(id, false)).join("") || `<div class="card muted">All sections are hidden — use Customize to show them.</div>`}</div>`;
     bindSec(v, false);
+    bindProjectPill(v, () => overview(v));
+    const clr = $("#dbClr"); if (clr) clr.onclick = () => { const k = cfg(); k.cycle = ""; k.range = ""; saveCfg(k); overview(v); };
     $("#dbCyc").onchange = (e) => { const k = cfg(); k.cycle = e.target.value; saveCfg(k); overview(v); };
     $("#dbRange").onchange = (e) => { const k = cfg(); k.range = e.target.value; saveCfg(k); overview(v); };
     $("#dbCust").onclick = () => customize(v);
@@ -201,7 +217,7 @@
     v.innerHTML = `<div class="dbv"><a class="db-back" href="#dashboard">← Dashboard</a><h1>${esc(cName(id))}</h1><div class="sub">Loading…</div></div>`;
     try { await load(f); } catch (e) { v.innerHTML = `<div class="dbv"><a class="db-back" href="#dashboard">← Dashboard</a><div class="card">Could not load: ${esc(e.message)}</div></div>`; return; }
     const o = D.data.options, sel = (idn, items, val, all) => `<select id="${idn}"><option value="">${all}</option>${items.map((x) => `<option value="${esc(x.id)}" ${x.id === val ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>`;
-    v.innerHTML = `<div class="dbv"><a class="db-back" href="#dashboard">← Dashboard</a><h1>${esc(cName(id))}</h1>
+    v.innerHTML = `<div class="dbv"><a class="db-back" href="#dashboard">← Dashboard</a><h1>${esc(cName(id))}</h1><div class="db-proj">${projectPillHtml(esc(scopeNote(D.data)))}</div>
       <div class="card db-flt"><label>Story ${sel("dfS", o.stories.map((s) => ({ id: s, name: s })), f.story, "All stories")}</label>
       <label>Cycle ${sel("dfC", o.cycles, f.cycle, "All active cycles")}</label>
       <label>Folder ${sel("dfF", o.folders, f.folder, "All folders")}</label>

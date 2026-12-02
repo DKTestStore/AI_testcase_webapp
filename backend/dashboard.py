@@ -1,17 +1,21 @@
 """Dashboard (additive, read-only): GET /api/dashboard aggregates real data from the Test Case Repo,
-Test Runs (cycles / executions / defect keys) and token usage. Nothing is written."""
+Test Runs (cycles / executions / defect keys) and token usage. Nothing is written.
+
+Optional `project_id` scopes cases and cycles to one project (same rule as GET /api/repo and GET /api/runs);
+omit it for the whole workspace. Result buckets match the Test Runs page: Pass / Fail / Blocked / Retest /
+Skipped count as executed, only "Not run" does not. Token usage is a workspace-wide ledger (not project-scoped)."""
 from __future__ import annotations
 
 import logging
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
 
-from . import test_repo, test_runs, token_usage
+from . import projscope, test_repo, test_runs, token_usage
 
 log = logging.getLogger("atg")
 router = APIRouter()
-RES = ["Pass", "Fail", "Blocked", "Not run"]
+RES = ["Pass", "Fail", "Blocked", "Retest", "Skipped", "Not run"]
 
 
 def _day(ts) -> str:
@@ -28,13 +32,14 @@ def _in(ts, d_from, d_to) -> bool:
 
 
 def _bucket(st: str) -> str:
-    return st if st in ("Pass", "Fail", "Blocked") else "Not run"
+    return st if st in RES else "Not run"
 
 
 @router.get("/api/dashboard")
-def dashboard(cycle: str = "", story: str = "", folder: str = "",
-              d_from: str = Query("", alias="from"), d_to: str = Query("", alias="to")):
-    return build(cycle, story, folder, (d_from or "")[:10], (d_to or "")[:10])
+def dashboard(response: Response, cycle: str = "", story: str = "", folder: str = "",
+              d_from: str = Query("", alias="from"), d_to: str = Query("", alias="to"), project_id: str = ""):
+    response.headers["Cache-Control"] = "no-store"   # always live: never reuse a cached aggregate
+    return build(cycle, story, folder, (d_from or "")[:10], (d_to or "")[:10], project_id)
 
 
 def _token_summary(tu, d_from: str = "", d_to: str = "") -> Dict[str, Any]:
@@ -115,12 +120,14 @@ def _token_summary(tu, d_from: str = "", d_to: str = "") -> Dict[str, Any]:
     }
 
 
-def build(cycle: str = "", story: str = "", folder: str = "", d_from: str = "", d_to: str = "") -> Dict[str, Any]:
+def build(cycle: str = "", story: str = "", folder: str = "", d_from: str = "", d_to: str = "", project_id: str = "") -> Dict[str, Any]:
     repo = test_repo._load()
     runs = test_runs._load()
+    ids = projscope.match_ids(project_id)          # None = whole workspace
     folders = {f["id"]: f for f in repo["folders"]}
     sub = set(test_repo._desc_ids(repo, folder)) | {folder} if folder else None
-    all_cases = repo["cases"]
+    every_case = repo["cases"]
+    all_cases = projscope.scope_cases(every_case, ids)
 
     def case_ok(c):
         if story and (c.get("story") or "") != story:
@@ -130,7 +137,8 @@ def build(cycle: str = "", story: str = "", folder: str = "", d_from: str = "", 
         return True
 
     cases = [c for c in all_cases if case_ok(c)]
-    byid = {c["id"]: c for c in all_cases}
+    # cycle items resolve against every case so a scoped cycle matches what the Test Runs page shows
+    byid = {c["id"]: c for c in every_case}
     # Deleted cases with execution history are soft-deleted as Archived; match the Repo
     # default and leave them out of inventory tiles / Section 1. Cycle history still
     # sees them via byid + case_ok (story/folder only).
@@ -151,7 +159,8 @@ def build(cycle: str = "", story: str = "", folder: str = "", d_from: str = "", 
     by_folder = group(lambda c: (c.get("folder_id") or "", test_repo._folder_path(repo, c.get("folder_id")) or "(no folder)"))
 
     # cycles (filtered by cycle id; items filtered by story/folder)
-    cyc_all = [c for c in runs["cycles"] if c.get("status") != "Archived"]
+    scoped_cycles = [c for c in runs["cycles"] if projscope.in_scope(c, ids)]
+    cyc_all = [c for c in scoped_cycles if c.get("status") != "Archived"]
     cyc = [c for c in cyc_all if not cycle or c["id"] == cycle]
     execs = [e for e in runs["executions"] if _in(e.get("ts"), d_from, d_to)]
     progress, results, failed, testers = [], [], [], {}
@@ -170,8 +179,9 @@ def build(cycle: str = "", story: str = "", folder: str = "", d_from: str = "", 
         ex = tot - cnt["Not run"]
         base = {"id": c["id"], "name": c.get("name", ""), "start": c.get("start", ""), "end": c.get("end", ""), "status": c.get("status", "")}
         progress.append({**base, "total": tot, "executed": ex, "passed": cnt["Pass"], "failed": cnt["Fail"],
-                         "blocked": cnt["Blocked"], "not_run": cnt["Not run"]})
-        results.append({**base, "Pass": cnt["Pass"], "Fail": cnt["Fail"], "Blocked": cnt["Blocked"], "Not run": cnt["Not run"], "total": tot})
+                         "blocked": cnt["Blocked"], "retest": cnt["Retest"], "skipped": cnt["Skipped"], "not_run": cnt["Not run"]})
+        results.append({**base, "Pass": cnt["Pass"], "Fail": cnt["Fail"], "Blocked": cnt["Blocked"], "Retest": cnt["Retest"],
+                        "Skipped": cnt["Skipped"], "Not run": cnt["Not run"], "total": tot})
         for it in items:
             if it.get("status") != "Fail" or ((d_from or d_to) and not _in(it.get("last_run"), d_from, d_to)):
                 continue
@@ -236,10 +246,17 @@ def build(cycle: str = "", story: str = "", folder: str = "", d_from: str = "", 
     ex_all = sum(p["executed"] for p in act)
     pas = sum(p["passed"] for p in act)
     return {"ok": True,
-            "filters": {"cycle": cycle, "story": story, "folder": folder, "from": d_from, "to": d_to},
+            "filters": {"cycle": cycle, "story": story, "folder": folder, "from": d_from, "to": d_to,
+                        "project_id": project_id if ids is not None else ""},
+            "scope": {"scoped": ids is not None, "project_id": project_id if ids is not None else "",
+                      "cases": len([c for c in all_cases if c.get("status") != "Archived"]),
+                      "all_cases": len([c for c in every_case if c.get("status") != "Archived"]),
+                      "cycles": len([c for c in scoped_cycles if c.get("status") != "Archived"]),
+                      "all_cycles": len([c for c in runs["cycles"] if c.get("status") != "Archived"]),
+                      "tokens_scoped": False},
             "options": {"cycles": [{"id": c["id"], "name": c.get("name", "")} for c in cyc_all],
                         "stories": sorted({c.get("story") for c in all_cases if c.get("story")}),
-                        "folders": [{"id": f["id"], "name": test_repo._folder_path(repo, f["id"])} for f in folders.values()]},
+                        "folders": [{"id": f["id"], "name": f["path"]} for f in test_repo._scoped_folders(repo, ids)]},
             "tiles": {"total_cases": len(live), "stories": len({c.get("story") for c in live if c.get("story")}),
                       "active_cycles": len(act), "active_cycle_names": [p["name"] for p in act][:4],
                       "pass_rate": round(pas * 100 / ex_all, 1) if ex_all else None, "passed": pas, "executed": ex_all,

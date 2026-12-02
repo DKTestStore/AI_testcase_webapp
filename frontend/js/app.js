@@ -20,8 +20,50 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const fmt = (n) => (n === null || n === undefined || n === "") ? "—" : Number(n).toLocaleString();
 
 // ------------------------------------------------------------------ API
+// ---- active project scope (shared sidebar switcher; RQ is defined by requirements.js)
+function curProject() {
+  const RQs = window.RQ || {};
+  let id = RQs.projectId || ""; try { id = id || localStorage.getItem("rqProjectId") || ""; } catch (e) { /* ignore */ }
+  const p = (RQs.projects || []).find((x) => x.id === id) || null;
+  return { id, key: p ? p.key : "", name: p ? p.name : "", system: !!(p && p.system) };
+}
+function projAll() { try { return localStorage.getItem("atg_scope_all") === "1"; } catch (e) { return false; } }
+function setProjAll(on) { try { localStorage.setItem("atg_scope_all", on ? "1" : "0"); } catch (e) { /* ignore */ } }
+// Pages whose lists / Dashboard follow the active project (writes are always stamped with it).
+const PROJ_READ_VIEWS = ["dashboard", "repo", "runs"];
+const PROJ_READ = /^\/api\/(dashboard|repo|runs)(\?|$)/;
+const PROJ_WRITE = /^\/api\/(repo\/(cases|import|save_review|save_back)|runs(\/quick)?)$/;
+function withProject(path, o) {
+  const m = String(o.method || "GET").toUpperCase(), cp = curProject();
+  if (!cp.id) return path;
+  if (m === "GET" && PROJ_READ.test(path) && !/[?&]project_id=/.test(path)
+      && PROJ_READ_VIEWS.includes(String(S.view || "").split("?")[0].split("/")[0]) && !projAll()) {
+    return path + (path.includes("?") ? "&" : "?") + "project_id=" + encodeURIComponent(cp.id);
+  }
+  if (m === "POST" && PROJ_WRITE.test(path) && o.body && typeof o.body === "object" && !o.body.project_id) o.body = { ...o.body, project_id: cp.id };
+  return path;
+}
+// Compact "Project: KEY · Name — Show all projects" chip for the Dashboard / Repo / Test Runs headers.
+function projectPillHtml(extra) {
+  const cp = curProject(); if (!cp.id) return "";
+  const label = cp.key ? `${cp.key}${cp.name && cp.name !== cp.key ? " · " + cp.name : ""}` : "current project";
+  return projAll()
+    ? `<span class="proj-pill all" id="projPill" title="Showing data from every project">All projects</span> <a href="#" class="proj-tg" id="projTg">Only ${esc(cp.key || "this project")}</a>${extra ? ` <span class="muted">${extra}</span>` : ""}`
+    : `<span class="proj-pill" id="projPill" title="Lists and Dashboard follow the project chosen in the sidebar">▣ ${esc(label)}</span> <a href="#" class="proj-tg" id="projTg">Show all projects</a>${extra ? ` <span class="muted">${extra}</span>` : ""}`;
+}
+function bindProjectPill(root, rerender) {
+  const a = $("#projTg", root || document); if (!a) return;
+  a.onclick = (e) => { e.preventDefault(); setProjAll(!projAll()); rerender(); };
+}
+// Fill a header slot with the project chip plus "N of M <noun> in this project" once a scoped response is known.
+function paintProjectLine(sel, j, noun, rerender) {
+  const el = $(sel); if (!el) return;
+  const extra = j && j.scoped ? `${fmt((j.total !== undefined ? j.total : (j.cycles || []).length))} of ${fmt(j.all_total)} ${noun} in this project` : "";
+  el.innerHTML = projectPillHtml(esc(extra)); bindProjectPill(el, rerender);
+}
 async function api(path, opts = {}) {
   const o = { credentials: "same-origin", headers: {}, ...opts };
+  path = withProject(path, o);
   if (o.body && typeof o.body !== "string") { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
   const r = await fetch(path, o);
   let j = {};

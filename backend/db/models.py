@@ -112,6 +112,9 @@ class Case(Base):
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="Draft")
     source: Mapped[str] = mapped_column(String(30), nullable=False, default="Manual")
     folder_id: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    # Owning project (projects.id). "" = the system Local / unscoped bucket. Deliberately no FK:
+    # SQLite cannot add one with ALTER TABLE, and a deleted project must never block a save.
+    project_id: Mapped[str] = mapped_column(String(32), nullable=False, default="", server_default="")
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     updated: Mapped[str] = mapped_column(String(40), nullable=False, default="")
@@ -139,6 +142,8 @@ class Cycle(Base):
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="Active")
     created: Mapped[str] = mapped_column(String(40), nullable=False, default="")
     source: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    # Owning project (projects.id); "" = system Local / unscoped. No FK (see Case.project_id).
+    project_id: Mapped[str] = mapped_column(String(32), nullable=False, default="", server_default="")
 
 
 class CycleItem(Base):

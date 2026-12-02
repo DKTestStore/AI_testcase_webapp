@@ -57,3 +57,6 @@
 .db-cust select{padding:5px 8px;border:1px solid #cbd5e1;border-radius:7px}
 .db-cust .db-tg{font-size:12.5px;display:flex;gap:4px;align-items:center}
 @media (max-width:1000px){.dbv .db-tiles,.dbv .db-mini{grid-template-columns:repeat(2,1fr)}}
+
+/* Saved Default cycle / Dates banner */
+.db-filt{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:#fff7e6;border:1px solid #f5c26b;color:#6b4a00;border-radius:10px;padding:8px 12px;margin:0 0 12px;font-size:12.5px}
