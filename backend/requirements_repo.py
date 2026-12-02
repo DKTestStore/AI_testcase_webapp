@@ -107,6 +107,10 @@ def _norm_key(k: str) -> str:
     return k.upper()[:20]
 
 
+# Long Markdown specs are expected in the Description editor (was 8000).
+DESC_MAX = 50_000
+
+
 def _acs(raw) -> List[str]:
     if isinstance(raw, str):
         parts = re.split(r"[\n\r]+|;", raw)
@@ -547,7 +551,9 @@ def _clean_req(data: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -> D
         raise ServiceError("Title is required.")
     r["title"] = title
     if "description" in data or not base:
-        r["description"] = _s(data.get("description"), 8000)
+        r["description"] = _s(data.get("description"), DESC_MAX)
+    # Legacy acceptance criteria: the UI no longer edits them. Accepted when sent (API / import),
+    # and kept untouched on update when the payload omits them (never wiped by an edit).
     if "acs" in data or "acceptance_criteria" in data or not base:
         r["acs"] = _acs(data.get("acs", data.get("acceptance_criteria")))
     typ = _s(data.get("type"), 30) if "type" in data or not base else r.get("type", "Story")
@@ -703,13 +709,13 @@ def import_requirements(data: Dict[str, Any] = Body(...)):
                 continue
             jk = _s(it.get("jira_key") or it.get("key"), 40).upper()
             title = _s(it.get("title"), 300)
-            desc = _s(it.get("description"), 8000)
+            desc = _s(it.get("description"), DESC_MAX)
             acs = _acs(it.get("acs") or it.get("acceptance_criteria"))
             if fetch and jk:
                 try:
                     j = svc.fetch_jira(jk)
                     title = title or _s(j.get("summary"), 300)
-                    desc = desc or _s(j.get("description") or j.get("feature_text"), 8000)
+                    desc = desc or _s(j.get("description") or j.get("feature_text"), DESC_MAX)
                     if not acs and j.get("acceptance_criteria"):
                         acs = _acs(j.get("acceptance_criteria"))
                     jk = _s(j.get("issue_key") or jk, 40).upper()
@@ -832,13 +838,13 @@ def generate_context(rid: str):
     """Payload to prefill the existing Generate flow for a requirement."""
     d = _load()
     r = _req(d, rid)
-    acs = r.get("acs") or []
-    ac_block = "\n".join(f"- {a}" for a in acs) if acs else "(none)"
-    feature = (
-        f"Requirement {r['id']}: {r.get('title', '')}\n\n"
-        f"{r.get('description') or ''}\n\n"
-        f"Acceptance criteria:\n{ac_block}\n"
-    )
+    desc = r.get("description") or ""
+    # Legacy ACs still feed Generate; skip any that were already folded into the description.
+    low = re.sub(r"\s+", " ", desc).lower()
+    acs = [a for a in (r.get("acs") or []) if re.sub(r"\s+", " ", a).lower() not in low]
+    feature = f"Requirement {r['id']}: {r.get('title', '')}\n\n{desc}\n"
+    if acs:
+        feature += "\nAcceptance criteria:\n" + "\n".join(f"- {a}" for a in acs) + "\n"
     return {
         "ok": True,
         "requirement_id": rid,

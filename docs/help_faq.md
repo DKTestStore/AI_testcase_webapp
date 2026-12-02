@@ -26,6 +26,10 @@ Jira is used to fetch a story on the **Input** step and is optional (you can use
 
 You can also import requirement keys from the Requirements area.
 
+## Requirements: writing and reading descriptions
+
+In **Requirements**, the New / Edit drawer has three sections: **Basics**, **Description**, and **Linked test cases (optional)**. The Description is a tall Markdown editor: use **Write / Preview**, the toolbar (Bold, Italic, Heading, List, Code), **Expand editor** for a full-screen editor, and drag the corner to resize. The character and line count sit under the editor. On a requirement's page the Description is the wide main pane with formatted Markdown. Use **Raw / Formatted**, **Copy markdown**, **Edit description**, or **Expand reading view** for a full-width reader (**Show linked panel** brings back Linked test cases, Test cycles, and Activity). The separate Acceptance criteria section was removed; criteria now live in the Description (for example as `### AC1 - Title` headings). Older requirements keep their stored criteria: a small read-only **Legacy acceptance criteria** note appears when they are not already in the description, with an optional **Append to description** button (it only edits the form until you Save). Generate with AI still includes the description plus any legacy criteria.
+
 ## Zephyr Scale Cloud upload
 
 **Zephyr Scale Cloud upload is not implemented yet.**
