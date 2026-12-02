@@ -12,11 +12,176 @@ const RQ = {
   editing: false,
   editSnap: "",
   repoCases: null,
+  descRaw: false,      // detail: Raw vs Formatted description
+  expand: false,       // detail: full-width reading view
+  focusDesc: false,    // detail: open Edit with the description focused
+  appendLegacy: false, // detail: open Edit with legacy ACs appended to the description (unsaved)
 };
 
 const RQ_PRIO = (p) => (p === "High" ? "r" : p === "Medium" || p === "Med" ? "y" : "gr");
 const RQ_ST = { Draft: "y", Ready: "b", Approved: "", Archived: "gr" };
 const rqEsc = (s) => (typeof esc === "function" ? esc(s) : String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])));
+
+// ---------------------------------------------------------------- Markdown (safe renderer)
+// Escapes ALL input first, then adds a fixed set of tags. Raw HTML in the source is never injected.
+function rqSafeHref(url) {
+  const u = String(url || "").trim();
+  return /^(https?:\/\/|mailto:)[^\s<>"']+$/i.test(u) ? u : "";
+}
+function rqMdInline(raw) {
+  let s = rqEsc(String(raw || "").replace(/\u0000/g, ""));
+  const keep = [];
+  const stash = (html) => { keep.push(html); return "\u0000" + (keep.length - 1) + "\u0000"; };
+  s = s.replace(/`([^`\n]+)`/g, (m, c) => stash(`<code>${c}</code>`));
+  s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (m, label, url) => {
+    const href = rqSafeHref(url.replace(/&amp;/g, "&"));
+    return href ? stash(`<a href="${rqEsc(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`) : m;
+  });
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^\w])__([^_\n]+)__(?=$|[^\w])/g, "$1<strong>$2</strong>");
+  s = s.replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?=$|[^*\w])/g, "$1<em>$2</em>");
+  s = s.replace(/(^|[^\w])_([^_\s][^_\n]*?)_(?=$|[^\w])/g, "$1<em>$2</em>");
+  return s.replace(/\u0000(\d+)\u0000/g, (m, i) => keep[+i] || "");
+}
+function rqMd(text) {
+  const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let i = 0, para = [];
+  const flush = () => { if (para.length) { out.push("<p>" + para.map(rqMdInline).join("<br>") + "</p>"); para = []; } };
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = line.match(/^\s*```+\s*([\w+-]*)\s*$/);
+    if (fence) {
+      flush(); const code = []; i++;
+      while (i < lines.length && !/^\s*```+\s*$/.test(lines[i])) { code.push(lines[i]); i++; }
+      i++;
+      out.push(`<pre class="rq-code"><code>${rqEsc(code.join("\n"))}</code></pre>`);
+      continue;
+    }
+    const h = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
+    if (h) { flush(); const lv = Math.max(2, Math.min(4, h[1].length)); out.push(`<h${lv}>${rqMdInline(h[2])}</h${lv}>`); i++; continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { flush(); out.push("<hr>"); i++; continue; }
+    const li = line.match(/^\s*([-*+]|\d+[.)])\s+(.*)$/);
+    if (li) {
+      flush(); const ordered = /\d/.test(li[1]); const items = [];
+      while (i < lines.length) {
+        const m = lines[i].match(/^\s*([-*+]|\d+[.)])\s+(.*)$/);
+        if (!m || /\d/.test(m[1]) !== ordered) break;
+        items.push(`<li>${rqMdInline(m[2])}</li>`); i++;
+      }
+      out.push(`<${ordered ? "ol" : "ul"}>${items.join("")}</${ordered ? "ol" : "ul"}>`);
+      continue;
+    }
+    if (/^\s*>\s?/.test(line)) {
+      flush(); const q = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) { q.push(lines[i].replace(/^\s*>\s?/, "")); i++; }
+      out.push(`<blockquote>${q.map(rqMdInline).join("<br>")}</blockquote>`);
+      continue;
+    }
+    if (!line.trim()) { flush(); i++; continue; }
+    para.push(line); i++;
+  }
+  flush();
+  return out.join("");
+}
+function rqMdView(text) {
+  return String(text || "").trim() ? `<div class="rq-md-view">${rqMd(text)}</div>` : `<div class="muted">(no description yet)</div>`;
+}
+
+// Legacy acceptance criteria: still stored (acs), no longer edited. Returns only those not already in the description.
+function rqLegacyMissing(r) {
+  const low = String((r && r.description) || "").replace(/\s+/g, " ").toLowerCase();
+  return ((r && r.acs) || []).map((a) => String(a || "").trim()).filter((a) => a && !low.includes(a.replace(/\s+/g, " ").toLowerCase()));
+}
+function rqLegacyNote(r, { withAppend, appendId } = {}) {
+  const miss = rqLegacyMissing(r);
+  if (!miss.length) return "";
+  return `<div class="rq-legacy" data-legacy>
+    <div class="rq-legacy-h"><b>Legacy acceptance criteria</b><span class="muted">read-only · still kept for Generate &amp; traceability</span></div>
+    <ul>${miss.map((a) => `<li>${rqEsc(a)}</li>`).join("")}</ul>
+    ${withAppend ? `<button type="button" class="btn g sm" ${appendId ? `id="${appendId}"` : "data-legacy-append"} title="Adds these lines to the description in the form only. Nothing is saved until you click Save.">Append to description</button>` : ""}
+  </div>`;
+}
+function rqLegacyText(r) {
+  const miss = rqLegacyMissing(r);
+  return miss.length ? "### Acceptance criteria (legacy)\n" + miss.map((a) => "- " + a).join("\n") : "";
+}
+async function rqCopyText(txt) {
+  try { await navigator.clipboard.writeText(txt); }
+  catch { const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); } catch (e) { /* ignore */ } ta.remove(); }
+}
+
+// ---------------------------------------------------------------- Markdown editor (form)
+function rqEditorHtml(value) {
+  return `<div class="rq-mdw" data-mdw>
+    <div class="rq-ed-h">
+      <div class="rq-seg" data-md-mode><button type="button" class="a" data-mode="write">Write</button><button type="button" data-mode="preview">Preview</button></div>
+      <button type="button" class="btn g sm" data-md-expand>Expand editor</button>
+    </div>
+    <div class="rq-md">
+      <div class="rq-md-bar" data-md-bar>
+        <button type="button" data-md="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+        <button type="button" data-md="italic" title="Italic (Ctrl+I)"><em>I</em></button>
+        <button type="button" data-md="heading" title="Heading">H</button>
+        <button type="button" data-md="list" title="Bullet list">• List</button>
+        <button type="button" data-md="code" title="Code"><code>&lt;/&gt;</code></button>
+        <span class="muted rq-md-tip">Markdown · paste a long spec, then Preview before saving</span>
+      </div>
+      <textarea data-f="description" data-md-ta placeholder="As a … I want … so that …&#10;&#10;### AC1 - Title&#10;- bullet">${rqEsc(value || "")}</textarea>
+      <div class="rq-md-prev" data-md-prev hidden></div>
+      <div class="rq-md-foot"><span>Resizable · drag the corner to grow the editor</span><span data-md-count></span></div>
+    </div>
+  </div>`;
+}
+function rqBindEditor(root) {
+  const w = root && root.querySelector("[data-mdw]"); if (!w) return;
+  const ta = w.querySelector("[data-md-ta]"), prev = w.querySelector("[data-md-prev]");
+  const count = w.querySelector("[data-md-count]"), expBtn = w.querySelector("[data-md-expand]");
+  const upd = () => { const v = ta.value; count.textContent = `${v.length.toLocaleString()} characters · ${v ? v.split("\n").length : 0} lines`; };
+  upd(); ta.addEventListener("input", upd);
+  const setMode = (m) => {
+    const pv = m === "preview";
+    w.querySelectorAll("[data-md-mode] button").forEach((b) => b.classList.toggle("a", b.dataset.mode === m));
+    ta.hidden = pv; prev.hidden = !pv;
+    w.querySelectorAll("[data-md-bar] button").forEach((b) => (b.disabled = pv));
+    if (pv) prev.innerHTML = rqMdView(ta.value); else ta.focus();
+  };
+  w.querySelectorAll("[data-md-mode] button").forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+  const setExpand = (on) => { w.classList.toggle("rq-mdw-exp", on); expBtn.textContent = on ? "Collapse editor" : "Expand editor"; if (!ta.hidden) ta.focus(); };
+  expBtn.onclick = () => setExpand(!w.classList.contains("rq-mdw-exp"));
+  ta.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && w.classList.contains("rq-mdw-exp")) { e.stopPropagation(); e.preventDefault(); setExpand(false); return; }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === "b" || e.key === "i")) { e.preventDefault(); act(e.key === "b" ? "bold" : "italic"); }
+  });
+  const edit = (start, end, text, selStart, selEnd) => {
+    ta.focus(); ta.setSelectionRange(start, end);
+    let ok = false; try { ok = document.execCommand("insertText", false, text); } catch (e) { ok = false; }
+    if (!ok) { ta.setRangeText(text, start, end, "end"); ta.dispatchEvent(new Event("input", { bubbles: true })); }
+    ta.setSelectionRange(selStart, selEnd);
+  };
+  const wrap = (mark, ph) => {
+    const s = ta.selectionStart, e = ta.selectionEnd, sel = ta.value.slice(s, e) || ph;
+    edit(s, e, mark + sel + mark, s + mark.length, s + mark.length + sel.length);
+  };
+  const lines = (fn) => {
+    const v = ta.value, s = ta.selectionStart, e = ta.selectionEnd;
+    const a = v.lastIndexOf("\n", s - 1) + 1; let b = v.indexOf("\n", e); if (b < 0) b = v.length;
+    const block = v.slice(a, b).split("\n").map(fn).join("\n");
+    edit(a, b, block, a, a + block.length);
+  };
+  function act(kind) {
+    if (kind === "bold") return wrap("**", "bold text");
+    if (kind === "italic") return wrap("*", "italic text");
+    if (kind === "heading") return lines((l) => (/^#{1,6}\s/.test(l) ? l : "### " + l));
+    if (kind === "list") return lines((l) => (/^\s*[-*+]\s/.test(l) ? l : "- " + l));
+    if (kind === "code") {
+      const s = ta.selectionStart, e = ta.selectionEnd, sel = ta.value.slice(s, e);
+      if (sel.includes("\n")) { const t = "```\n" + sel + "\n```"; return edit(s, e, t, s + 4, s + 4 + sel.length); }
+      return wrap("`", "code");
+    }
+  }
+  w.querySelectorAll("[data-md]").forEach((b) => (b.onclick = () => act(b.dataset.md)));
+}
 const rqDate = (ts) => { if (!ts) return "—"; const d = new Date(ts); return isNaN(d) ? ts : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }).replace(/ /g, "-"); };
 const rqDateTime = (ts) => {
   if (!ts) return "—";
@@ -522,13 +687,25 @@ async function viewRequirementDetail(v, r) {
     catch (e) { /* folder picker can stay empty */ }
   }
   const folders = (RQ.data && RQ.data.folders) || [];
-  const leftView = `<div class="card">
-          <h3>Description</h3>
-          <p>${rqEsc(r.description || "(none)").replace(/\n/g, "<br>")}</p>
-          <h3>Acceptance criteria</h3>
-          <ul>${(r.acs || []).map((a) => `<li>${rqEsc(a)}</li>`).join("") || "<li class='muted'>(none)</li>"}</ul>
-          <div class="muted" style="font-size:11px;margin-top:12px">Source: ${rqEsc(r.source)}${r.jira_key ? " " + rqEsc(r.jira_key) : ""} · Updated ${rqEsc(rqDateTime(r.updated))}${lastBy ? " by " + rqEsc(lastBy) : ""}</div>
+  const expanded = !!RQ.expand && !editing;
+  const descText = r.description || "";
+  const descCard = `<div class="card rq-desc">
+          <div class="rq-desc-h">
+            <h3>Description</h3>
+            <div class="rq-desc-acts">
+              <button type="button" class="btn g sm" id="rqDescEdit">Edit description</button>
+              <button type="button" class="btn g sm" id="rqDescCopy" title="Copy the description as Markdown">Copy markdown</button>
+              <div class="rq-seg" id="rqDescMode"><button type="button" data-raw="1" class="${RQ.descRaw ? "a" : ""}">Raw</button><button type="button" data-raw="0" class="${RQ.descRaw ? "" : "a"}">Formatted</button></div>
+              <button type="button" class="btn g sm" id="rqDescExpand">${expanded ? "Exit reading view" : "Expand reading view"}</button>
+            </div>
+          </div>
+          <div class="rq-desc-body${expanded ? " read" : ""}">
+            ${RQ.descRaw ? `<pre class="rq-raw">${rqEsc(descText || "(none)")}</pre>` : rqMdView(descText)}
+            ${rqLegacyNote(r, { withAppend: true, appendId: "rqLegacyAppend" })}
+          </div>
+          <div class="rq-desc-meta">Source: ${rqEsc(r.source)}${r.jira_key ? " " + rqEsc(r.jira_key) : ""} · Updated ${rqEsc(rqDateTime(r.updated))}${lastBy ? " by " + rqEsc(lastBy) : ""}</div>
         </div>`;
+  const leftView = descCard;
   const leftEdit = `<div class="card" id="rqEditForm">
           <h3>Edit requirement</h3>
           <p class="muted" style="margin-top:0">Same fields as New · values prefilled from ${rqEsc(r.id)}</p>
@@ -555,27 +732,25 @@ async function viewRequirementDetail(v, r) {
         <button class="btn" id="rqGenBtn">✨ Generate with AI</button>
       </div>
     </div>
-    <div class="rq-detail">
+    ${expanded ? `<div class="rq-readban"><span><b>Reading view</b> — description uses the full width. Linked test cases stay one click away.</span><button type="button" class="btn g sm" id="rqShowLinked">Show linked panel</button></div>` : ""}
+    <div class="rq-detail${expanded ? " exp" : ""}">
       <div class="rq-left">
         ${editing ? leftEdit : leftView}
-        <div class="card" style="margin-top:12px">
-          <h3>Coverage snapshot</h3>
-          <div class="rq-snap">
-            <div><div class="muted">Linked TCs</div><b style="color:#4361ee">${r.linked || 0}</b></div>
-            <div><div class="muted">Coverage</div><b style="color:#12a150">${r.coverage_pct || 0}%</b></div>
-            <div><div class="muted">Last result</div><b>${rqEsc(r.last_result || "—")}</b></div>
-          </div>
-          ${editing ? `<p class="muted" style="font-size:11px;margin:10px 0 0">Unlink / Generate remain on the cases tab after Save.</p>` : ""}
-        </div>
       </div>
-      <div class="rq-right card">
+      ${expanded ? "" : `<div class="rq-right card">
         <div class="rq-tabs">
           <button data-tab="cases" class="${RQ.tab==="cases"?"on":""}">Linked test cases</button>
           <button data-tab="cycles" class="${RQ.tab==="cycles"?"on":""}">Test cycles</button>
           <button data-tab="activity" class="${RQ.tab==="activity"?"on":""}">Activity</button>
         </div>
-        <div id="rqTabBody"></div>
-      </div>
+        <div id="rqTabBody" class="rq-tab-body"></div>
+        <div class="rq-cov">
+          <div><div class="muted">Linked TCs</div><b style="color:#4361ee">${r.linked || 0}</b></div>
+          <div><div class="muted">Coverage</div><b style="color:#12a150">${r.coverage_pct || 0}%</b></div>
+          <div><div class="muted">Last result</div><b>${rqEsc(r.last_result || "—")}</b></div>
+        </div>
+        ${editing ? `<p class="muted" style="font-size:11px;margin:0;padding:0 16px 12px">Unlink / Generate remain on the cases tab after Save.</p>` : ""}
+      </div>`}
     </div>
     ${editing ? `<div class="rq-unsaved" id="rqUnsaved">
       <div><b>● Unsaved changes</b>
@@ -593,7 +768,7 @@ async function viewRequirementDetail(v, r) {
       if (rflush === "cancel") return;
     }
     if (RQ.editing && rqFormDirty($("#rqEditForm"), RQ.editSnap) && !confirm("You have unsaved changes. Leave without saving?")) return;
-    RQ.view = "list"; RQ.detail = null; RQ.editing = false; RQ.editSnap = ""; go("requirements");
+    RQ.view = "list"; RQ.detail = null; RQ.editing = false; RQ.editSnap = ""; RQ.expand = false; go("requirements");
   };
   $("#rqGenBtn").onclick = () => rqGenerateAI(r.id);
   $("#rqLinkBtn").onclick = () => rqLinkModal(r);
@@ -604,9 +779,21 @@ async function viewRequirementDetail(v, r) {
     RQ.editing = true;
     viewRequirementDetail($("#view"), r);
   };
+  const setDescEdit = (opts) => { if (RQ.editing) return; RQ.editing = true; Object.assign(RQ, opts || {}); viewRequirementDetail($("#view"), r); };
+  if (!editing) {
+    $("#rqDescEdit").onclick = () => setDescEdit({ focusDesc: true });
+    $("#rqDescCopy").onclick = async () => { await rqCopyText(r.description || ""); toast("Description copied as Markdown"); };
+    $$("#rqDescMode button").forEach((b) => (b.onclick = () => { RQ.descRaw = b.dataset.raw === "1"; viewRequirementDetail($("#view"), r); }));
+    $("#rqDescExpand").onclick = () => { RQ.expand = !RQ.expand; viewRequirementDetail($("#view"), r); };
+    const sl = $("#rqShowLinked"); if (sl) sl.onclick = () => { RQ.expand = false; viewRequirementDetail($("#view"), r); };
+    const la = $("#rqLegacyAppend"); if (la) la.onclick = () => setDescEdit({ focusDesc: true, appendLegacy: true });
+  }
   if (editing) {
     $("#rqEditBtn").disabled = true;
     rqBindForm($("#rqEditForm"), r);
+    if (RQ.appendLegacy) { rqAppendLegacy($("#rqEditForm"), r); RQ.appendLegacy = false; }
+    else if (RQ.focusDesc) { const ta = $("#rqEditForm [data-md-ta]"); if (ta) { ta.scrollIntoView({ block: "center" }); ta.focus(); } }
+    RQ.focusDesc = false;
     RQ.editSnap = rqFormSnapshot($("#rqEditForm"));
     rqBindAutosave($("#rqEditForm"), {
       getId: () => r.id,
@@ -637,7 +824,7 @@ async function viewRequirementDetail(v, r) {
       viewRequirementDetail($("#view"), RQ.detail);
     });
   }
-  v.querySelectorAll(".rq-tabs button").forEach((b) => b.onclick = () => { RQ.tab = b.dataset.tab; rqRenderTab(r); });
+  v.querySelectorAll(".rq-tabs button").forEach((b) => b.onclick = () => { RQ.tab = b.dataset.tab; v.querySelectorAll(".rq-tabs button").forEach((x) => x.classList.toggle("on", x === b)); rqRenderTab(r); });
   rqRenderTab(r);
 }
 
@@ -660,13 +847,14 @@ function rqRenderTab(r) {
   const rows = r.linked_cases || [];
   el.innerHTML = `<div class="rq-tab-h"><span>${rows.length} linked · unlink keeps the TC in Repo</span>
       <button class="btn g sm" id="rqAutoLink">Auto-link by story key</button></div>
-    <table class="rq-table"><thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Pri</th><th>Last result</th><th>Cycle</th><th></th></tr></thead>
+    <table class="rq-table rq-cases"><thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Result</th><th></th></tr></thead>
     <tbody>${rows.map((c) => `<tr>
-      <td class="rq-id">${rqEsc(c.id)}</td><td>${rqEsc(c.title)}</td>
-      <td>${rqEsc(c.status)}</td><td>${rqEsc(c.priority)}</td>
-      <td>${rqEsc(c.last_result || "—")}</td><td class="muted">${rqEsc(c.cycle_id || "—")}</td>
+      <td class="rq-id">${rqEsc(c.id)}</td>
+      <td><div class="rq-ct" title="${rqEsc(c.title)}">${rqEsc(c.title)}</div><div class="muted rq-cm">${rqEsc(c.priority || "—")} · cycle ${rqEsc(c.cycle_id || "—")}</div></td>
+      <td>${rqEsc(c.status)}</td>
+      <td>${rqEsc(c.last_result || "—")}</td>
       <td><button class="btn g sm rq-un" data-cid="${rqEsc(c.id)}">Unlink</button></td>
-    </tr>`).join("") || `<tr><td colspan="7" class="muted">No linked cases. Link existing or Generate with AI.</td></tr>`}</tbody></table>
+    </tr>`).join("") || `<tr><td colspan="5" class="muted">No linked cases. Link existing or Generate with AI.</td></tr>`}</tbody></table>
     <div class="rq-gen-note card">
       <b>Generate test cases with AI for this requirement</b>
       <p class="muted">Uses the existing Generate pipeline with this requirement’s description + ACs. New TCs should use story key ${rqEsc(r.jira_key || "(none)")}.</p>
@@ -711,7 +899,7 @@ function rqCloseDrawer({ force } = {}) {
 
 async function rqOpenReqDrawer({ mode, id } = {}) {
   rqCloseDrawer({ force: true });
-  let r = { folder_id: RQ.folder || "", type: "Story", priority: "Medium", status: "Draft", acs: [""], linked_cases: [] };
+  let r = { folder_id: RQ.folder || "", type: "Story", priority: "Medium", status: "Draft", linked_cases: [] };
   if (mode === "edit" && id) {
     try {
       const j = await api("/api/requirements/" + encodeURIComponent(id));
@@ -771,7 +959,7 @@ async function rqOpenReqDrawer({ mode, id } = {}) {
       const extra = (j.auto_linked && j.auto_linked.length) ? ` · linked ${j.auto_linked.length}` : "";
       toast(`Created ${j.requirement.id}` + extra);
       if (addAnother) {
-        const keep = { folder_id: body.folder_id, type: body.type, priority: body.priority, status: body.status, acs: [""], linked_cases: [], title: "", description: "", jira_key: "" };
+        const keep = { folder_id: body.folder_id, type: body.type, priority: body.priority, status: body.status, linked_cases: [], title: "", description: "", jira_key: "" };
         drw.querySelector(".rq-drw-b").innerHTML = rqFormHtml(keep, folders, { isNew: true });
         rqBindForm(drw, keep);
         RQ._drawerSnap = rqFormSnapshot(drw);
@@ -811,7 +999,6 @@ async function rqOpenReqDrawer({ mode, id } = {}) {
 
 function rqFormHtml(r, folders, { isNew } = {}) {
   r = r || {};
-  const acs = (r.acs && r.acs.length) ? r.acs : [""];
   const chips = r.linked_cases || [];
   return `<div class="rq-form">
     <section class="rq-sec">
@@ -840,16 +1027,11 @@ function rqFormHtml(r, folders, { isNew } = {}) {
     </section>
     <section class="rq-sec">
       <h3>2 · Description</h3>
-      <div class="muted" style="font-size:11px;margin-bottom:6px">B · I · List · Link &nbsp; plain textarea for now</div>
-      <textarea data-f="description" rows="5" placeholder="As a … I want … so that …">${rqEsc(r.description || "")}</textarea>
+      ${rqEditorHtml(r.description || "")}
+      ${rqLegacyNote(r, { withAppend: true })}
     </section>
     <section class="rq-sec">
-      <h3>3 · Acceptance criteria</h3>
-      <div data-acs>${acs.map((a, i) => rqAcRowHtml(a, i)).join("")}</div>
-      <button type="button" class="btn g sm" data-ac-add style="margin-top:6px">+ Add criterion</button>
-    </section>
-    <section class="rq-sec">
-      <h3>4 · Linked test cases (optional)</h3>
+      <h3>3 · Linked test cases (optional)</h3>
       <div class="rq-field" style="position:relative">
         <input type="text" data-tc-q placeholder="Search Test Case Repo… e.g. TC-0001 or title" autocomplete="off">
         <div class="rq-suggest" data-tc-sug hidden></div>
@@ -859,16 +1041,6 @@ function rqFormHtml(r, folders, { isNew } = {}) {
       ${isNew ? `<label style="margin-top:8px;display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" data-f="auto_link"> Auto-link test cases where story matches Jira key</label>` : ""}
     </section>
     <div class="rq-ok" data-ok hidden></div>
-  </div>`;
-}
-
-function rqAcRowHtml(text, i) {
-  return `<div class="rq-ac-row" data-ac>
-    <span class="rq-ac-h" title="Reorder">⋮⋮</span>
-    <button type="button" class="rq-ac-move" data-ac-up title="Move up">▲</button>
-    <button type="button" class="rq-ac-move" data-ac-dn title="Move down">▼</button>
-    <input type="text" data-ac-text value="${rqEsc(text || "")}" placeholder="AC${i + 1} · e.g. Redirect to IdP when clicking Sign in">
-    <button type="button" class="rq-ac-del" data-ac-del title="Remove">✕</button>
   </div>`;
 }
 
@@ -930,31 +1102,9 @@ function rqBindAutosave(root, ctx) {
 
 function rqBindForm(root, r) {
   if (!root) return;
-  const acsHost = () => root.querySelector("[data-acs]");
-  const refreshAc = () => {
-    const add = root.querySelector("[data-ac-add]");
-    if (add) add.onclick = () => {
-      acsHost().insertAdjacentHTML("beforeend", rqAcRowHtml("", acsHost().querySelectorAll("[data-ac]").length));
-      bindAc();
-    };
-    bindAc();
-  };
-  const bindAc = () => {
-    acsHost().querySelectorAll("[data-ac]").forEach((row, i) => {
-      const input = row.querySelector("[data-ac-text]");
-      if (input && !input.placeholder) input.placeholder = "AC" + (i + 1);
-      const up = row.querySelector("[data-ac-up]");
-      const dn = row.querySelector("[data-ac-dn]");
-      const del = row.querySelector("[data-ac-del]");
-      if (up) up.onclick = () => { if (row.previousElementSibling) acsHost().insertBefore(row, row.previousElementSibling); };
-      if (dn) dn.onclick = () => { if (row.nextElementSibling) acsHost().insertBefore(row.nextElementSibling, row); };
-      if (del) del.onclick = () => {
-        if (acsHost().querySelectorAll("[data-ac]").length <= 1) { input.value = ""; return; }
-        row.remove();
-      };
-    });
-  };
-  refreshAc();
+  rqBindEditor(root);
+  const lg = root.querySelector("[data-legacy-append]");
+  if (lg) lg.onclick = () => rqAppendLegacy(root, r);
 
   const q = root.querySelector("[data-tc-q]");
   const sug = root.querySelector("[data-tc-sug]");
@@ -995,6 +1145,22 @@ function rqBindForm(root, r) {
   });
 }
 
+// Appends legacy ACs to the description textarea only. No input event is fired, so nothing is saved
+// until the user clicks Save (the unsaved-changes bar / dirty check still sees the new text).
+function rqAppendLegacy(root, r) {
+  const ta = root && root.querySelector("[data-md-ta]"); const txt = rqLegacyText(r);
+  if (!ta || !txt) return;
+  const cur = ta.value.replace(/\s+$/, "");
+  ta.value = (cur ? cur + "\n\n" : "") + txt + "\n";
+  const c = root.querySelector("[data-md-count]");
+  if (c) c.textContent = `${ta.value.length.toLocaleString()} characters · ${ta.value.split("\n").length} lines`;
+  const prev = root.querySelector("[data-md-prev]"); if (prev && !prev.hidden) prev.innerHTML = rqMdView(ta.value);
+  const note = root.querySelector("[data-legacy]"); if (note) note.remove();
+  ta.focus(); ta.scrollTop = ta.scrollHeight;
+  const un = document.getElementById("rqUnsaved"); if (un) un.hidden = false;
+  toast("Legacy criteria added to the description — click Save to keep them.");
+}
+
 async function rqLoadRepoCases() {
   if (RQ.repoCases) return RQ.repoCases;
   try {
@@ -1014,7 +1180,6 @@ function rqReadForm(root) {
     if (el.type === "checkbox") return el.checked;
     return el.value;
   };
-  const acs = [...root.querySelectorAll("[data-ac-text]")].map((i) => i.value.trim()).filter(Boolean);
   const case_ids = [...root.querySelectorAll(".rq-chip")].map((c) => c.dataset.cid);
   return {
     title: (g("title") || "").trim(),
@@ -1024,7 +1189,7 @@ function rqReadForm(root) {
     folder_id: g("folder_id") || "",
     jira_key: (g("jira_key") || "").trim(),
     description: g("description") || "",
-    acs,
+    // `acs` is intentionally NOT sent: legacy acceptance criteria are preserved server-side on update.
     case_ids,
     auto_link: !!g("auto_link"),
   };
