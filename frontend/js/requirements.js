@@ -252,8 +252,17 @@ function rqRefreshSwitcher() {
       ).join("") + `<hr><button type="button" data-act="manage">Manage projects…</button><button type="button" data-act="new">＋ New project</button>`;
       menu.querySelectorAll("[data-pid]").forEach((b) => b.onclick = async () => {
         rqSetProject(b.dataset.pid); menu.hidden = true;
+        const base = String(S.view || "").split("?")[0].split("/")[0];
         if (["requirements", "projects", "trace"].includes(S.view) || String(S.view).startsWith("req/")) {
           RQ.view = "list"; RQ.detail = null; go("requirements");
+        } else if (["dashboard", "repo", "runs"].includes(base)) {
+          // Dashboard, Test Case Repo and Test Runs follow the active project: reload them for the new one.
+          if (base === "repo" && typeof RP !== "undefined") { RP.folder = ""; if (RP.sel && RP.sel.clear) RP.sel.clear(); }
+          if (base === "runs" && typeof RS !== "undefined") {
+            if (RS.exec) { toast("Project changed — leave this execution to see the new project's cycles."); return; }   // never discard an in-progress run
+            RS.cycle = null;
+          }
+          go(S.view);
         }
       });
       menu.querySelector("[data-act=manage]").onclick = () => { menu.hidden = true; RQ.view = "projects"; go("projects"); };

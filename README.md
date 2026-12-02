@@ -291,7 +291,7 @@ All `/api/*` routes (except health/session start as applicable) require the sess
 | Automation Scripts | `/api/automation/*` (folders, scripts, versions, download, counts, generate, options, prefs, recordings, plus project frameworks, file tree, generate-into / apply, locators, assertions, test-data preview / mapping, symbols, editor suggest (completion), tc-status / update-script, check, and runs, plus terminal suggest and run log streaming). Composed token estimate: `POST /api/tokens/estimate` with `compose=true` and `kind=automation` |
 | Test Runs | `/api/runs*`, `/api/attachments*` |
 | Projects / Requirements | `/api/projects*`, `/api/requirements*` (incl. `traceability`, `import`, `auto-link`, `generate-context`, `delete-check`, `duplicate`, `bulk`, folder `delete-check`) |
-| Dashboard | `GET /api/dashboard` |
+| Dashboard | `GET /api/dashboard` (optional `project_id`) |
 | Help Assistant | `POST /api/help/chat`, `GET /api/help/search` |
 | Record | recorder routes under the Record UI (Playwright) |
 
@@ -353,6 +353,14 @@ Additive: **Projects** scope Requirements ↔ linked Test Cases ↔ cycles. Case
 - Traceability: `GET /api/requirements/traceability?project_id=&cycle_id=&gaps_only=`.
 
 Sidebar: project switcher + **Requirements** (Projects / Traceability reachable from that area).
+
+### Project scope for Test Case Repo, Test Runs and Dashboard
+
+- **Schema:** `cases.project_id` and `cycles.project_id` (`String(32)`, NOT NULL, default `''`) are added by Alembic revision `007_project_scope`. `''` is the system **Local / unscoped** bucket, so every existing row stays valid. No foreign key is declared (SQLite cannot add one with `ALTER TABLE`, and a deleted project must never block a save). **The migration runs automatically on app start** (`init_db` → `alembic upgrade head`); you do not need to run it by hand (`alembic upgrade head` from the repo root is only needed if you manage the database yourself). It is additive and fills the new column best-effort where unambiguous: a case's story key prefix (`EXPO-123` → project `EXPO`, also matching a project's Jira project key), else its root repo folder name, else the single project of all its linked requirements; a cycle takes the project all its cases share. Everything else stays Local.
+- **Reads:** `GET /api/dashboard`, `GET /api/repo` and `GET /api/runs` accept an optional `project_id`. Omit it for the whole workspace (unchanged behaviour). The Local project also owns the unscoped `''` bucket. Cycle detail, case detail and executions are never filtered. `GET /api/dashboard` is sent with `Cache-Control: no-store`.
+- **Writes:** new cases and cycles are stamped with the active project (explicit `project_id`, else the story key prefix, else Local) by create, **Save to Repo**, **Execute now** / quick run, import, duplicate and clone; edits keep the stored project. Persistence still loads and saves the whole dataset, and the scoped endpoints only filter what they *return*, so viewing one project can never overwrite or delete another project's cases or cycles.
+- **UI:** Dashboard, Test Case Repo and Test Runs show a **project chip** (with “N of M … in this project”) and a **Show all projects / Only KEY** toggle (remembered in this browser). Changing the project in the sidebar reloads the open Dashboard / Repo / Runs page (an in-progress execution is never discarded). The Dashboard also shows a **Saved filter** banner with **Clear filters** whenever a saved Default cycle or Dates range is active.
+- **Dashboard buckets** now match the Test Runs page: Pass / Fail / Blocked / **Retest** / **Skipped** count as executed, only **Not run** does not (pass rate = passed ÷ executed). AI token usage comes from a workspace-wide ledger and is not project-scoped.
 
 ---
 

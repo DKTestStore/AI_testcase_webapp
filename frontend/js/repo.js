@@ -156,12 +156,14 @@ async function trExecModal() {
 // ------------------------------------------------------------------ Repo page
 async function viewRepo(v) {
   if (RP.edit) return trEditor(v);
-  v.innerHTML = `<div class="trv" id="trRepo"><div class="hd"><div><h1>Test Case Repository</h1><div class="sub">Single source of truth for test cases · versioned · reusable across cycles</div></div>
+  v.innerHTML = `<div class="trv" id="trRepo"><div class="hd"><div><h1>Test Case Repository</h1><div class="sub">Single source of truth for test cases · versioned · reusable across cycles</div><div class="db-proj" id="trProj">${projectPillHtml()}</div></div>
     <div class="fl"><button class="btn g" id="trImp">⬆ Import (Excel / CSV / JSON)</button><span style="position:relative;display:inline-flex"><button class="btn g" id="trExp">⬇ Export ▾</button></span><button class="btn" id="trNew">＋ New test case</button></div></div><div id="trRepoBody" class="sub">Loading…</div></div>`;
   $("#trImp").onclick = trImportModal;
   $("#trExp").onclick = (e) => { e.stopPropagation(); trExportMenu(e.currentTarget); };
   $("#trNew").onclick = () => { RP.edit = { title: "", description: "", precondition: "", priority: "Medium", story: "", tags: [], type: "", steps: [{ step: "", expected: "", data: "" }], folder_path: trFolderPath(RP.folder) }; RP.editSnap = JSON.stringify(trSnap(RP.edit)); render(); };
+  bindProjectPill($("#trProj"), () => render());
   try { RP.data = await api("/api/repo"); } catch (e) { $("#trRepoBody").innerHTML = `<div class="error">${esc(e.message)}</div>`; return; }
+  paintProjectLine("#trProj", RP.data, "cases", () => render());
   trRepoRender();
 }
 function trFolderPath(fid) { const fs = (RP.data || {}).folders || []; const f = fs.find((x) => x.id === fid); return f ? f.path : ""; }

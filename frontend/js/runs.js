@@ -15,10 +15,12 @@ function trPb(c, w = 150) {
 async function viewRuns(v) {
   if (RS.exec) return trExecView(v);
   if (RS.cycle) return trCycleView(v);
-  v.innerHTML = `<div class="trv"><div class="hd"><div><h1>Test Runs · Cycles</h1><div class="sub">Group repo test cases into cycles and execute them</div></div><div class="fl"><label class="sw" style="margin:0;text-transform:none"><input type="checkbox" id="trArch" ${RS.archived ? "checked" : ""}><span class="t"></span>Show archived</label><button class="btn" id="trNewCy">＋ New cycle</button></div></div><div id="trCyBody" class="sub">Loading…</div></div>`;
+  v.innerHTML = `<div class="trv"><div class="hd"><div><h1>Test Runs · Cycles</h1><div class="sub">Group repo test cases into cycles and execute them</div><div class="db-proj" id="trProj">${projectPillHtml()}</div></div><div class="fl"><label class="sw" style="margin:0;text-transform:none"><input type="checkbox" id="trArch" ${RS.archived ? "checked" : ""}><span class="t"></span>Show archived</label><button class="btn" id="trNewCy">＋ New cycle</button></div></div><div id="trCyBody" class="sub">Loading…</div></div>`;
   $("#trArch").onchange = (e) => { RS.archived = e.target.checked; render(); };
   $("#trNewCy").onclick = () => trCycleModal();
+  bindProjectPill($("#trProj"), () => render());
   let j; try { j = await api("/api/runs" + (RS.archived ? "?archived=1" : "")); } catch (e) { $("#trCyBody").innerHTML = `<div class="error">${esc(e.message)}</div>`; return; }
+  paintProjectLine("#trProj", j, "cycles", () => render());
   try { trRenderCycles(j); } catch (e) {   // never leave the page on "Loading…"
     console.error(e); const b = $("#trCyBody");
     if (b) b.outerHTML = `<div id="trCyBody"><div class="error">Could not show the cycles: ${esc(e.message)}</div><div class="card"><div class="tr-empty">No cycles to show. Create one with <b>＋ New cycle</b>, or use <b>▶ Execute now</b> on the Review page.</div></div></div>`;

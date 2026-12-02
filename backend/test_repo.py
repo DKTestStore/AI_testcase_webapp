@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body
 
-from . import excel_io, token_usage
+from . import excel_io, projscope, token_usage
 from .services import ServiceError
 
 log = logging.getLogger("atg.repo")
@@ -195,8 +195,10 @@ def _desc_ids(d, fid) -> List[str]:
 
 
 # ------------------------------------------------------------------ cases
-def _new_case(d, data, source="Manual", status="Draft", folder_id="", note="Created") -> Dict[str, Any]:
+def _new_case(d, data, source="Manual", status="Draft", folder_id="", note="Created", projs=None) -> Dict[str, Any]:
     c = _clean_case(data)
+    # Owning project: explicit (real) project wins, then the story key prefix, else "" (Local / unscoped).
+    c["project_id"] = projscope.normalize(data.get("project_id"), c["story"], projs)
     if not c["title"]:
         raise ServiceError("Title is required.")
     d["seq"] += 1
@@ -308,15 +310,17 @@ def from_review_case(tc: Dict[str, Any], story: str) -> Dict[str, Any]:
 
 
 def save_many(cases: List[Dict[str, Any]], *, story="", story_title="", folder_id="", status="Draft", tags=None,
-              source="AI", actions: Optional[Dict[str, str]] = None, note="", update_status=True) -> Dict[str, Any]:
+              source="AI", actions: Optional[Dict[str, str]] = None, note="", update_status=True,
+              project_id="") -> Dict[str, Any]:
     """actions: {index: 'update'|'new'|'skip'}; default = update when a match exists, else new."""
     actions = actions or {}
     res = {"created": [], "updated": [], "skipped": [], "ids": []}
+    projs = projscope._projects()
     with locked(REPO_FILE):
         d = _load()
         fid = folder_id if folder_id and _folder(d, folder_id) else default_folder(d, story, story_title)
         for i, raw in enumerate(cases):
-            data = {**raw, "story": raw.get("story") or story}
+            data = {**raw, "story": raw.get("story") or story, "project_id": project_id}
             if tags:
                 data["tags"] = sorted(set((data.get("tags") or []) + list(tags)))
             m = _match(d, data)
@@ -327,7 +331,7 @@ def save_many(cases: List[Dict[str, Any]], *, story="", story_title="", folder_i
                 c = next(x for x in d["cases"] if x["id"] == m["id"])
                 _update_case(c, {**data, "folder_id": fid, **({"status": status} if update_status else {})}, note or "Updated from Review")
                 res["updated"].append(c["id"]); res["ids"].append(c["id"]); continue
-            c = _new_case(d, data, source, status, fid, note or "Created from Review")
+            c = _new_case(d, data, source, status, fid, note or "Created from Review", projs)
             res["created"].append(c["id"]); res["ids"].append(c["id"])
         _save(d)
     return res
@@ -345,10 +349,29 @@ def _tree(d) -> List[Dict[str, Any]]:
 
 
 # ------------------------------------------------------------------ routes
+def _scoped_folders(d, ids) -> List[Dict[str, Any]]:
+    """Folder tree with counts for the scoped cases only. A folder is hidden in a project view when it only
+    holds other projects' cases; empty folders (nothing in any project) stay so new folders remain visible."""
+    sd = {**d, "cases": projscope.scope_cases(d["cases"], ids)}
+    tree = _tree(sd)
+    if ids is None:
+        return tree
+    per = {}
+    for c in d["cases"]:
+        per[c.get("folder_id")] = per.get(c.get("folder_id"), 0) + 1
+
+    def anywhere(fid) -> int:   # cases of ANY project in this folder or below
+        return sum(per.get(x, 0) for x in _desc_ids(d, fid))
+    return [f for f in tree if f["count"] or f["archived"] or not anywhere(f["id"])]
+
+
 @router.get("/api/repo")
-def repo_list():
+def repo_list(project_id: str = ""):
     d = _load()
-    return {"ok": True, "folders": _tree(d), "cases": [_summary(c) for c in d["cases"]], "total": len(d["cases"])}
+    ids = projscope.match_ids(project_id)
+    cases = projscope.scope_cases(d["cases"], ids)
+    return {"ok": True, "folders": _scoped_folders(d, ids), "cases": [_summary(c) for c in cases], "total": len(cases),
+            "project_id": project_id if ids is not None else "", "scoped": ids is not None, "all_total": len(d["cases"])}
 
 
 @router.get("/api/repo/cases/{cid}")
@@ -484,7 +507,8 @@ def repo_save_review(data: Dict[str, Any] = Body(...)):
             d = _load(); fid = _ensure_folder(d, data["new_folder"], data.get("new_folder_parent") or _ensure_folder(d, project_of(story))); _save(d)
     res = save_many(cases, story=story, story_title=_s(data.get("story_title"), 80), folder_id=fid,
                     status=data.get("status") or "Draft", tags=[_s(t, 40) for t in data.get("tags") or [] if _s(t)],
-                    source="Record" if data.get("source") == "record" else "AI", actions=data.get("actions") or {})
+                    source="Record" if data.get("source") == "record" else "AI", actions=data.get("actions") or {},
+                    project_id=_s(data.get("project_id"), 32))
     return {"ok": True, **res}
 
 
@@ -532,7 +556,8 @@ def repo_import(data: Dict[str, Any] = Body(...)):
         raise ServiceError("No test cases found in the file.")
     acts = {str(i): "new" for i in range(len(cases))} if data.get("as_new") else {}
     res = save_many(cases, story=story, folder_id=data.get("folder_id") or "", status=data.get("status") or "Draft",
-                    source="Manual", actions=acts, note="Imported from " + (data.get("filename") or "file"))
+                    source="Manual", actions=acts, note="Imported from " + (data.get("filename") or "file"),
+                    project_id=_s(data.get("project_id"), 32))
     return {"ok": True, "warnings": warnings[:50], **res}
 
 
@@ -808,6 +833,7 @@ def repo_save_back(data: Dict[str, Any] = Body(...)):
     links = data.get("links") or []          # repo id per review case (same order), "" = new case
     story = _s(data.get("story"), 60)
     res = {"updated": [], "unchanged": [], "created": []}
+    projs = projscope._projects()
     with locked(REPO_FILE):
         d = _load()
         for i, tc in enumerate(data.get("test_cases") or []):
@@ -821,7 +847,8 @@ def repo_save_back(data: Dict[str, Any] = Body(...)):
                         st["data"] = c["steps"][k].get("data", "")
                 (res["updated"] if _update_case(c, rc, "Saved back from Review") else res["unchanged"]).append(c["id"])
             else:
-                res["created"].append(_new_case(d, rc, "AI", "Draft", "", "Created from Review (repo run)")["id"])
+                res["created"].append(_new_case(d, {**rc, "project_id": data.get("project_id")}, "AI", "Draft", "",
+                                                "Created from Review (repo run)", projs)["id"])
         _save(d)
     return {"ok": True, **res}
 
@@ -916,8 +943,10 @@ def repo_case_duplicate(cid: str, data: Dict[str, Any] = Body(default={})):
         d = _load()
         c = _get(d, cid)
         n = _new_case(d, {**_content(c), "title": (c["title"] + " (copy)")[:300], "story": c.get("story", ""),
-                          "tags": c.get("tags") or [], "acs": c.get("acs") or [], "by": data.get("by")},
+                          "tags": c.get("tags") or [], "acs": c.get("acs") or [], "by": data.get("by"),
+                          "project_id": c.get("project_id", "")},
                       c.get("source") or "Manual", "Draft", c.get("folder_id", ""), f"Duplicated from {cid}")
+        n["project_id"] = c.get("project_id", "")   # a copy stays in the original's project
         _event(c, "duplicated", f"Duplicated as {n['id']}", _s(data.get("by"), 100), copy=n["id"])
         _save(d)
     return {"ok": True, "case": n}
